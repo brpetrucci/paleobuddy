@@ -128,6 +128,14 @@ introduced a number of functions to read, build, and learn about
   each clade in the set, differentiating or not by sampled
   ancestry/orientation.
 
+- `add.tip.buddPhylo` adds tips to a budding phylogenetic tree. This is
+  intended to be used to add tips of species that have more than two
+  occurrences to a budding phylogeny where each species is represented
+  by a stratigraphic range. As such, it currently assumes that tips will
+  only be added for species that have more than one occurrence in the
+  tree, and that each occurrence time is within the range of that
+  species within the tree.
+
 ## Simple fixes
 
 - `bd.sim` now corrects rates to constant if given a vector of rates for

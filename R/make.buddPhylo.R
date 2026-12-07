@@ -242,12 +242,8 @@ make.buddPhylo <- function(sim, fossils = NULL, returnTrueExt = TRUE) {
         # number of fossils for this species
         nFossilsSp <- sum(fossils$Species == tax)
         
-        # numerical name
-        numName <- i + sample_id / 10 ^ ceiling(log(nFossilsSp + 1, 10))
-        
         # fossil name
-        fossil_name <- paste0("t", numName, 
-                              ifelse(sample_id %% 10 == 0, "0", ""))
+        fossil_name <- occ.name(paste0("t", i), sample_id, nFossilsSp)
         
         # get y coordinate for this lineage
         sp_y_coord <- ifelse(last_sampled_event, i, i - 0.5)
@@ -269,10 +265,12 @@ make.buddPhylo <- function(sim, fossils = NULL, returnTrueExt = TRUE) {
         row_name   <- c(row_name, rows[[length(rows)]]$name)
         row_xcoord <- c(row_xcoord, rows[[length(rows)]]$x_coord)
         
-        # if this is one of many sampling events, we're now in a range
-        range <- ifelse(sum(lin_events$type 
-                            %in% c("sampling", "extinction")) == 1, NA, 
-                        paste0("t", i))
+        # we're in a range if this lineage is sampled again later,
+        # or survives to the present (extant ranges run to time 0)
+        later <- lin_events[-(1:j), ]
+        range <- ifelse(any(later$type == "sampling") ||
+                          any(later$type == "extinction" & later$times == 0),
+                        paste0("t", i), NA)
         
         # increase the id for the next sample
         sample_id <- sample_id + 1
@@ -375,65 +373,12 @@ make.buddPhylo <- function(sim, fossils = NULL, returnTrueExt = TRUE) {
   buddPhylo$y_par <- c(1, unlist(lapply(buddPhylo$parent[-1],
                                         function(x) buddPhylo$y_coord[buddPhylo$name == x])))
   
-  # preserve y_coords and y_par
-  y_coords <- buddPhylo$y_coord
-  y_par <- buddPhylo$y_par
+  # correct lineage and taxon to NA for nodes (moved up from below)
+  buddPhylo$lineage[buddPhylo$type == "node"] <-
+    buddPhylo$taxon[buddPhylo$type == "node"] <- NA
   
-  # start at the uca
-  cur_node <- 1
-  new_cur_node <- sum(buddPhylo$type %in% c("tip", "sampAnc")) + 1
-  
-  # start with the root/uca node renaming
-  node_rename <- data.frame(old = cur_node, new = new_cur_node)
-  
-  # get all the nodes we need to rename
-  nodes_to_rename <- buddPhylo$name[buddPhylo$type == "node"][-1]
-  
-  # while that's not empty
-  while (length(nodes_to_rename) > 0) {
-    # get children of current node
-    children <- getChildren.buddPhylo(buddPhylo, cur_node)
-    
-    # check how many descendants each child has
-    n_desc <- unlist(lapply(children, function(x) 
-      length(getDescendants.buddPhylo(buddPhylo, x))))
-    
-    # if both are 0, cur node will be the next node to rename
-    if (sum(n_desc) == 0) {
-      cur_node <- nodes_to_rename[1]
-    } else {
-      # otherwise, it will be the one with the most descendants
-      cur_node <- children[which.max(n_desc)]
-      
-      # if the other child has descendants, send it to the beginning
-      if (min(n_desc) > 0) {
-        nodes_to_rename <- c(children[which.min(n_desc)],
-                             nodes_to_rename[nodes_to_rename != children[which.min(n_desc)]])
-      }
-    }
-    
-    # new current node
-    new_cur_node <- new_cur_node + 1
-    
-    # add to rename data frame
-    node_rename <- rbind(node_rename,
-                         c(old = cur_node, new = new_cur_node))
-    
-    # remove from list
-    nodes_to_rename <- nodes_to_rename[-which(nodes_to_rename == cur_node)]
-  }
-  
-  # rename node ids, but only in the columns that hold node names
-  lookup <- stats::setNames(as.character(node_rename$new),
-                            as.character(node_rename$old))
-  for (cl in c("lineage", "taxon", "name", "parent")) {
-    hit <- match(buddPhylo[[cl]], names(lookup))
-    buddPhylo[[cl]][!is.na(hit)] <- lookup[hit[!is.na(hit)]]
-  }
-  
-  # redo y coords
-  buddPhylo$y_coord <- y_coords
-  buddPhylo$y_par <- y_par
+  # renumber internal nodes
+  buddPhylo <- renumber.nodes(buddPhylo)
   
   # make equivalent bifurcating phylogeny
   if (is.null(fossils)) {
@@ -463,9 +408,8 @@ make.buddPhylo <- function(sim, fossils = NULL, returnTrueExt = TRUE) {
   buddPhylo$x_par <- as.numeric(buddPhylo$x_par)
   buddPhylo$y_par <- as.numeric(buddPhylo$y_par)
   
-  # correct lineage and taxon to NA for nodes
-  buddPhylo$lineage[buddPhylo$type == "node"] <- 
-    buddPhylo$taxon[buddPhylo$type == "node"] <- NA
+  # remove rownames
+  rownames(buddPhylo) <- NULL
   
   # set classes
   class(buddPhylo) <- c("buddPhylo", "data.frame")  

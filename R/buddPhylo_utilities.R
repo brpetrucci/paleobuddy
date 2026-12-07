@@ -286,7 +286,7 @@ as.phylo.buddPhylo <- function(x, ...) {
     
     return(new_edge)
   }
-
+  
   # get tip and node labels
   tip.label <- buddPhylo$name[buddPhylo$type %in% c("tip", "sampAnc")]
   node.label <- buddPhylo$name[!buddPhylo$type %in% c("tip", "sampAnc")]
@@ -515,7 +515,7 @@ extract.clades <- function(tree,
     
     # start SA and anc nodes (the latter will never be filled)
     node_sa <- NULL
-
+    
     # check if we want to fill SA nodes
     if (considerSAs && !is.null(tree$edge.length)) {
       # tip edge length, indexed by tip id
@@ -973,4 +973,304 @@ node.time.buddPhylo <- function(buddPhylo, node) {
   
   # get the time
   buddPhylo$x_coord[buddPhylo$name == node]
+}
+
+#' 
+#' @details \code{occ.name} Gives the name of a fossil occurrence based on how
+#' many occurrences there are for that particular taxon. E.g. if this is the
+#' 4th occurrence of 15, it would be \code{"taxon.04"}.
+#' 
+#' @author Bruno do Rosario Petrucci.
+#' 
+#' @noRd
+#' 
+
+occ.name <- function(taxon, k, total) 
+  sprintf("%s.%0*d", taxon, nchar(total), k)
+
+#' @details \code{rename.occurrences} Renames all occurrences based on the 
+#' \code{make.buddPhylo} and \code{make.phylo} naming conventions, i.e. the nth
+#' occurrence of taxon T is named \code{T.n}, with n having as many preceding
+#' zeros as required based on the total number of occurrences for that taxon.
+#' 
+#' @author Bruno do Rosario Petrucci.
+#' 
+#' @noRd
+#'
+
+rename.occurrences <- function(bp) {
+  # get the list of occurrences, and each occurrence's taxon
+  occ <- which(bp$type %in% c("tip", "sampAnc"))
+  tax <- bp$taxon[occ]
+  
+  # bare tips are extant, or already carrying the bare taxon name
+  # (a true-extinction tip from make.buddPhylo)
+  bare <- bp$extant[occ] | (!is.na(bp$name[occ]) & bp$name[occ] == tax)
+  # everything else is numbered
+  
+  # get the occurrence indices of non-bare tips
+  num <- occ[!bare]
+  
+  # get the order of taxa, by age (oldest first)
+  o <- order(tax[!bare], -bp$x_coord[num])
+  
+  # order num and tax
+  num <- num[o]
+  ntax <- tax[!bare][o]
+  
+  # fast way to get the number of occurrences for each taxon
+  r <- rle(ntax)
+  
+  # vectors of 1:N of occurrences for each taxon
+  k <- sequence(r$lengths)
+  tot <- rep(r$lengths, r$lengths)
+  
+  # set name and lineage of occurrences
+  bp$name[num] <- bp$lineage[num] <- occ.name(ntax, k, tot)
+  bp$name[occ[bare]] <- bp$lineage[occ[bare]] <- tax[bare]
+  
+  # return
+  return(bp)
+}
+
+#' @details \code{renumber.nodes} Renumbers the internal nodes of a
+#' \code{buddPhylo} object, following a depth-first-search preorder. 
+#' 
+#' @author Bruno do Rosario Petrucci.
+#' 
+#' @noRd
+#' 
+
+renumber.nodes <- function(bp) {
+  # number of rows
+  N <- nrow(bp)
+  
+  # parent index of each node
+  par_idx <- match(bp$parent, bp$name)
+  
+  # which nodes represent tips or SAs
+  is_tip <- bp$type %in% c("tip", "sampAnc")
+  
+  # initialize number of descendants per node
+  n_desc <- as.integer(is_tip)
+  
+  # iterate through nodes (in reverse order)
+  for (i in rev(seq_len(N))) {
+    # get the parent of this node
+    p <- par_idx[i]
+    
+    # if it is not NA, add this node to the n_desc of parent
+    if (!is.na(p)) n_desc[p] <- n_desc[p] + n_desc[i]
+  }
+  
+  # list of children of each parent
+  kids <- split(seq_len(N), par_idx)
+  
+  # initialize new name vector to current names
+  new_nm <- bp$name
+  
+  # start at the first internal node
+  nxt <- sum(is_tip) + 1
+  
+  # initialize stack at root
+  stack <- which(is.na(par_idx))
+  
+  # while we have something on the stack
+  while (length(stack)) {
+    # get it, and remove it from stack
+    r <- stack[1]
+    stack <- stack[-1]
+    
+    # if this is an internal node, name it and increment nxt
+    if (!is_tip[r]) { 
+      new_nm[r] <- as.character(nxt)
+      nxt <- nxt + 1
+    }
+    
+    # get the children of this node
+    ch <- kids[[as.character(r)]]
+    
+    # if there are children, add them to the stack
+    if (!is.null(ch))
+      # order by number of descendants, with tips first
+      stack <- c(ch[order(-n_desc[ch], -bp$x_coord[ch])], stack)
+    # this guarantees we descend the biggest subtree first
+  }
+  
+  # match new names with old names
+  lookup <- stats::setNames(new_nm, bp$name)
+  
+  # change name column first, then parent
+  for (cl in c("name", "parent")) {
+    hit <- match(bp[[cl]], names(lookup))
+    bp[[cl]][!is.na(hit)] <- lookup[hit[!is.na(hit)]]
+  }
+  
+  # return
+  return(bp)
+}
+
+#' @rdname buddPhylo
+#' 
+#' @details \code{add.tip.buddPhylo} Adds one or more occurrences of given 
+#' species within their ranges. Currently only accepts occurrences of species
+#' with more than one occurrence in the tree (i.e. assuming that you are adding
+#' more occurrences to a tree that previously held only first and last 
+#' occurrences).
+#' 
+#' @author Bruno do Rosario Petrucci
+#' 
+#' @export
+#' 
+
+add.tip.buddPhylo <- function(buddPhylo, tips) {
+  # check that tips is a data frame with two columns
+  if (!(is.data.frame(tips) && ncol(tips) == 2)) {
+    stop("tips should be a data frame with two columns.")
+  }
+  
+  # check that the species in tips are all in buddPhylo
+  if (!all(tips[, 1] %in% buddPhylo$taxon)) {
+    stop("All species (i.e. column 1) in tips must be in buddPhylo.")
+  }
+  
+  # make sure range is in the buddPhylo
+  if (!("range" %in% names(buddPhylo)))
+    stop("buddPhylo must have a range column (see ?read.trees.buddPhylo).")
+  
+  # all species we want to add occurrences to
+  sps <- unique(tips[, 1])
+  
+  # node number for placeholder node names
+  n_node <- nrow(buddPhylo) + 1
+  
+  # preallocate new tree, and key
+  n0 <- nrow(buddPhylo)
+  m <- nrow(tips)
+  new_bp <- buddPhylo[c(seq_len(n0), rep(NA_integer_, 2 * m)), ]
+  key1 <- c(seq_len(n0), rep(NA_integer_, 2 * m))
+  n_filled <- n0
+  
+  # iterate through species
+  for (sp in sps) {
+    # get all nodes of a tree within this species's range
+    sp_nodes <- new_bp[which(new_bp$taxon == sp |
+                               new_bp$range == sp), ]
+    sp_nodes <- sp_nodes[order(sp_nodes$x_coord), ]
+    
+    # add the parent of the first occurrence SA
+    # to sp_nodes, instead of the SA itself
+    old <- nrow(sp_nodes)
+    if (sp_nodes$type[old] == "sampAnc")
+      sp_nodes[old, ] <- new_bp[which(new_bp$name == sp_nodes$parent[old]), ]
+    
+    # get tips for this species
+    sp_tips <- tips[tips[, 1] == sp, ]
+    
+    # get first and last occurrence for this species
+    first_occ_time <- max(sp_nodes$x_coord)
+    last_occ_time <- min(sp_nodes$x_coord)
+    
+    # check that it is sensible
+    if (is.unsorted(rev(sp_tips[, 2]), strictly = TRUE)) {
+      stop("Tip times of species ", sp, 
+           " are not strictly decreasing")
+    }
+    if (first_occ_time == last_occ_time)
+      stop("Species ", sp, " has a single occurrence in buddPhylo, ",
+           "so there is no range to add occurrences to.")
+    if (any(sp_tips[, 2] > first_occ_time) || 
+        any(sp_tips[, 2] < last_occ_time)) {
+      stop("Tip times of species ", sp,
+           " are not all within the species range")
+    }
+    
+    # iterate through tips to add
+    while (nrow(sp_tips) > 0) {
+      # get the time for this tip
+      tip_time <- sp_tips[1, 2]
+      
+      # get the interval where this tip will be placed
+      tip_int <- which(sp_nodes$x_coord < tip_time &
+                         sp_nodes$x_par > tip_time & 
+                         sp_nodes$type != "sampAnc")
+      
+      # check that we don't have extra tips
+      if (length(tip_int) != 1)
+        stop("Tip times should not coincide with an existing occurrence ",
+             "of species ", sp)
+      
+      # find the next node in the branch and its index
+      next_node <- sp_nodes[tip_int, ]
+      next_idx  <- which(new_bp$name == next_node$name)
+      
+      # initialize new node as equal to child
+      new_node <- next_node
+      
+      # modify it as necessary
+      new_node$name <- as.character(n_node)
+      new_node$lineage <- new_node$taxon <- NA # in case next_node is a tip
+      new_node$type <- "node"
+      new_node$extant <- FALSE
+      new_node$range <- sp
+      new_node$parent <- next_node$parent
+      new_node$x_coord <- tip_time
+      
+      # change the parent of the following node in the branch to this one
+      new_bp$parent[next_idx] <- n_node
+      
+      # finally, create the SA node daughter of the new node
+      sa_node <- new_node
+      sa_node$lineage <- sa_node$name <- paste0("sa", n_node)
+      sa_node$taxon <- sp
+      sa_node$parent <- new_node$name
+      sa_node$type <- "sampAnc"
+      
+      # add new nodes to new_bp
+      i1 <- n_filled + 1
+      i2 <- n_filled + 2
+      new_bp[i1, ] <- new_node
+      new_bp[i2, ] <- sa_node
+      
+      # and to key
+      key1[c(i1, i2)] <- key1[next_idx]
+      n_filled <- i2
+      
+      # add to counters
+      n_node <- n_node + 1
+      
+      # remove this node from sp_tips
+      sp_tips <- sp_tips[-1, ]
+      
+      # get the new sp_nodes
+      sp_nodes <- new_bp[which(new_bp$taxon == sp |
+                                 new_bp$range == sp), ]
+      sp_nodes <- sp_nodes[order(sp_nodes$x_coord), ]
+      sp_nodes$x_par <- new_bp$x_coord[match(sp_nodes$parent, new_bp$name)]
+    }
+  }
+  
+  # set x_par, y_par, and length columns
+  par_idx <- match(new_bp$parent, new_bp$name)
+  new_bp$x_par <- ifelse(is.na(par_idx), 
+                         new_bp$x_coord, new_bp$x_coord[par_idx])
+  new_bp$y_par <- ifelse(is.na(par_idx), 
+                         new_bp$y_coord, new_bp$y_coord[par_idx])
+  new_bp$length[!is.na(par_idx)] <- 
+    (new_bp$x_par - new_bp$x_coord)[!is.na(par_idx)]
+  
+  # redorder based on key1
+  o <- order(key1, -new_bp$x_coord, new_bp$type == "sampAnc")
+  new_bp <- new_bp[o, , drop = FALSE]
+  
+  # rename all occurrences and renumber nodes
+  new_bp <- rename.occurrences(new_bp)
+  new_bp <- renumber.nodes(new_bp)
+  rownames(new_bp) <- NULL  
+  
+  # set class
+  class(new_bp) <- c("buddPhylo", "data.frame")
+  
+  # return
+  return(new_bp)
 }

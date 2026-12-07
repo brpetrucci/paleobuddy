@@ -66,6 +66,9 @@
 #' 
 #' @param internalNodes Logical on whether to return internal node descendants.
 #' If \code{FALSE} (default), only tips and sampled ancestors will be returned.
+#' 
+#' @param tips A data frame representing which species's tips to add, with the
+#' first column representing species names, and the second the occurrence times.
 #'
 #' @param ... Further arguments inherited from generics.
 #' 
